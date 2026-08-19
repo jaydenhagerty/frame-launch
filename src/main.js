@@ -26,7 +26,7 @@ app.innerHTML = `
     </div>
     <p id="progress-label">0%</p>
   </div>
-  <div id="fps">FPS: --</div>
+  <div id="fps">FPS: -- | HVel: --</div>
 `
 
 const scene = new THREE.Scene()
@@ -69,7 +69,7 @@ const createSeededRandom = (seed) => {
 const random = createSeededRandom(worldSeedNumber)
 
 const world = new CANNON.World({
-  gravity: new CANNON.Vec3(0, -20, 0),
+  gravity: new CANNON.Vec3(0, -22, 0),
 })
 world.solver.iterations = 12
 world.solver.tolerance = 0.001
@@ -527,7 +527,7 @@ const onKey = (event, isPressed) => {
 document.addEventListener('keydown', (event) => onKey(event, true))
 document.addEventListener('keyup', (event) => onKey(event, false))
 
-const moveSpeed = 15
+const moveSpeed = 9
 const jumpVelocity = 10
 const coyoteTime = 0.12
 const jumpBufferTime = 0.12
@@ -731,13 +731,20 @@ const updateMovement = (delta) => {
     }
   }
 
-  const airControl = grounded ? 1 : 0.35
-  const targetVelocityX = movementDirection.x * moveSpeed * airControl * wallSlideFactor
-  const targetVelocityZ = movementDirection.z * moveSpeed * airControl * wallSlideFactor
-  const velocityBlend = grounded ? 0.22 : 0.08
+  // Keep the same top speed in the air, but make the player respond more slowly to steering inputs.
+  const targetVelocityX = movementDirection.x * moveSpeed * wallSlideFactor
+  const targetVelocityZ = movementDirection.z * moveSpeed * wallSlideFactor
+  const velocityBlend = grounded ? 0.22 : 0.04
 
   playerBody.velocity.x += (targetVelocityX - playerBody.velocity.x) * velocityBlend
   playerBody.velocity.z += (targetVelocityZ - playerBody.velocity.z) * velocityBlend
+
+  const horizontalSpeed = Math.hypot(playerBody.velocity.x, playerBody.velocity.z)
+  if (horizontalSpeed > moveSpeed) {
+    const speedScale = moveSpeed / horizontalSpeed
+    playerBody.velocity.x *= speedScale
+    playerBody.velocity.z *= speedScale
+  }
 
   if (wallNormal.lengthSq() > 0) {
     const intoWallVelocity =
@@ -747,11 +754,6 @@ const updateMovement = (delta) => {
       playerBody.velocity.x -= wallNormal.x * intoWallVelocity
       playerBody.velocity.z -= wallNormal.z * intoWallVelocity
     }
-  }
-
-  if (grounded && movementDirection.lengthSq() === 0) {
-    playerBody.velocity.x *= 0.84
-    playerBody.velocity.z *= 0.84
   }
 
   if (jumpBufferRemaining > 0 && canUseCoyoteJump) {
@@ -790,7 +792,8 @@ const animate = () => {
 
   if (fpsElapsed >= 0.5) {
     const fps = Math.round(fpsFrames / fpsElapsed)
-    fpsDisplay.textContent = `FPS: ${fps}`
+    const horizontalVelocity = Math.hypot(playerBody.velocity.x, playerBody.velocity.z)
+    fpsDisplay.textContent = `FPS: ${fps} | HVel: ${horizontalVelocity.toFixed(2)}`
     fpsElapsed = 0
     fpsFrames = 0
   }
