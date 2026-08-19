@@ -12,6 +12,7 @@ if (!app) {
 app.innerHTML = `
   <div id="start-menu" class="overlay-menu">
     <button id="start-button" type="button">Begin</button>
+    <button id="start-new-level-button" type="button">New Level</button>
   </div>
   <div id="pause-menu" class="overlay-menu hidden">
     <p id="pause-title">Paused</p>
@@ -26,7 +27,7 @@ app.innerHTML = `
     </div>
     <p id="progress-label">0%</p>
   </div>
-  <div id="fps">FPS: -- | HVel: --</div>
+  <div id="fps">FPS: -- | Elevation: -- m</div>
 `
 
 const scene = new THREE.Scene()
@@ -108,6 +109,7 @@ const controls = new PointerLockControls(camera, renderer.domElement)
 const startMenu = document.querySelector('#start-menu')
 const pauseMenu = document.querySelector('#pause-menu')
 const startButton = document.querySelector('#start-button')
+const startNewLevelButton = document.querySelector('#start-new-level-button')
 const resumeButton = document.querySelector('#resume-button')
 const newLevelButton = document.querySelector('#new-level-button')
 const shareButton = document.querySelector('#share-button')
@@ -125,6 +127,7 @@ if (
   !(startMenu instanceof HTMLDivElement) ||
   !(pauseMenu instanceof HTMLDivElement) ||
   !(startButton instanceof HTMLButtonElement) ||
+  !(startNewLevelButton instanceof HTMLButtonElement) ||
   !(resumeButton instanceof HTMLButtonElement) ||
   !(newLevelButton instanceof HTMLButtonElement) ||
   !(shareButton instanceof HTMLButtonElement) ||
@@ -165,13 +168,16 @@ const enterPointerLock = () => {
   controls.lock()
 }
 
-startButton.addEventListener('click', enterPointerLock)
-resumeButton.addEventListener('click', enterPointerLock)
-newLevelButton.addEventListener('click', () => {
+const startNewLevel = () => {
   const nextUrl = new URL(window.location.href)
   nextUrl.searchParams.delete('level')
   window.location.assign(nextUrl)
-})
+}
+
+startButton.addEventListener('click', enterPointerLock)
+startNewLevelButton.addEventListener('click', startNewLevel)
+resumeButton.addEventListener('click', enterPointerLock)
+newLevelButton.addEventListener('click', startNewLevel)
 shareButton.addEventListener('click', async () => {
   const shareUrl = new URL(window.location.href)
   shareUrl.searchParams.set('level', String(worldSeed))
@@ -275,6 +281,17 @@ const layerSpawnExclusionRadius = 4.5
 const layerSpawnExclusionRadiusSq = layerSpawnExclusionRadius * layerSpawnExclusionRadius
 const layerBoxSize = 1.5
 const layerBoxSpacing = 0.04
+const preventCubeIntersections = true
+const cubeIntersectionShrinkFactor = 0.9
+const minimumCubeHorizontalScale = 0.1
+const initialChunkCount = 2
+const chunkHeight = 3
+const chunkAnchorRange = 15
+const chunkSpawnLimit = 10
+const chunkSpread = 4 // 4
+const chunkSpreadDecrease = 1
+const chunkSecondSiblingChance = 0
+const playerChunkSpawnDistance = 24
 const cubeDropStartOffsetY = 18
 const cubeDropDuration = 1.25
 const cubeDropMaxDelay = 0.35
@@ -290,12 +307,46 @@ const activeCubeDrops = []
 const glowCubeTriggers = []
 const easeOutCubic = (t) => 1 - (1 - t) ** 3
 const glowWorldPosition = new THREE.Vector3()
+const activeChunks = []
+const scheduledChunks = []
+let renderedLayerIndex = 0
+const maxRenderedSections = 3
+const renderedSections = []
+const clampChunkCoordinate = (coordinate) =>
+  Math.max(-chunkSpawnLimit, Math.min(chunkSpawnLimit, coordinate))
+const getSiblingPosition = (parentX, parentZ, grandparent) => {
+  const minimumOffset = chunkSpread * 2
+  const maximumOffset = chunkSpread * 3
 
-const createStaticCubeBody = (x, y, z) =>
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const angle = random() * Math.PI * 2
+    const offset = minimumOffset + random() * (maximumOffset - minimumOffset)
+    const x = parentX + Math.cos(angle) * offset
+    const z = parentZ + Math.sin(angle) * offset
+
+    if (Math.abs(x) > chunkSpawnLimit || Math.abs(z) > chunkSpawnLimit) {
+      continue
+    }
+
+    if (grandparent) {
+      const grandparentDistance = Math.hypot(x - grandparent.x, z - grandparent.z)
+
+      if (grandparentDistance < minimumOffset || grandparentDistance > maximumOffset) {
+        continue
+      }
+    }
+
+    return { x, z }
+  }
+
+  return null
+}
+
+const createStaticCubeBody = (x, y, z, horizontalScale) =>
   new CANNON.Body({
     mass: 0,
     material: levelMaterial,
-    shape: new CANNON.Box(new CANNON.Vec3(0.75, 0.75, 0.75)),
+    shape: new CANNON.Box(new CANNON.Vec3(0.75 * horizontalScale, 0.75, 0.75 * horizontalScale)),
     position: new CANNON.Vec3(x, y, z),
   })
 
@@ -361,19 +412,94 @@ const updateGlowCubeRotation = (delta) => {
   }
 }
 
-function renderLayer(y, density) {
+function renderLayer(y, density, section) {
   const boxGeometry = new THREE.BoxGeometry(1.5, 1.5, 1.5)
   const centerX = playerBody.position.x
   const centerZ = playerBody.position.z
+  const startChunk = (x, z, parent) => {
+    const chunkX = clampChunkCoordinate(x)
+    const chunkZ = clampChunkCoordinate(z)
+    activeChunks.push({ x: chunkX, z: chunkZ, hue: random(), layersRemaining: chunkHeight })
+    const possibleStartLayers = []
+
+    for (let offset = 1; offset <= chunkHeight; offset += 1) {
+      const startLayer = renderedLayerIndex + offset
+      const batchStartLayer = Math.floor(startLayer / layersPerBatch) * layersPerBatch
+      const batchEndLayer = batchStartLayer + layersPerBatch
+
+      if (startLayer + chunkHeight <= batchEndLayer) {
+        possibleStartLayers.push(startLayer)
+      }
+    }
+
+    const siblingCount = random() < chunkSecondSiblingChance ? 2 : 1
+
+    for (let index = 0; index < siblingCount; index += 1) {
+      const siblingPosition = getSiblingPosition(chunkX, chunkZ, parent)
+
+      if (!siblingPosition) {
+        continue
+      }
+
+      scheduledChunks.push({
+        startLayer: possibleStartLayers[Math.floor(random() * possibleStartLayers.length)],
+        x: siblingPosition.x,
+        z: siblingPosition.z,
+        parent: { x: chunkX, z: chunkZ },
+      })
+    }
+  }
+
+  if (renderedLayerIndex === 0) {
+    for (let index = 0; index < initialChunkCount; index += 1) {
+      startChunk(
+        centerX + (random() - 0.5) * chunkAnchorRange * 2,
+        centerZ + (random() - 0.5) * chunkAnchorRange * 2
+      )
+    }
+
+    const initialChunkCenterX = activeChunks.reduce((total, activeChunk) => total + activeChunk.x, 0) / activeChunks.length
+    const initialChunkCenterZ = activeChunks.reduce((total, activeChunk) => total + activeChunk.z, 0) / activeChunks.length
+    const spawnDirectionX = initialChunkCenterX === 0 && initialChunkCenterZ === 0 ? 0 : initialChunkCenterX
+    const spawnDirectionZ = initialChunkCenterX === 0 && initialChunkCenterZ === 0 ? 1 : initialChunkCenterZ
+    const spawnDirectionLength = Math.hypot(spawnDirectionX, spawnDirectionZ)
+    const playerSpawnX = initialChunkCenterX + (spawnDirectionX / spawnDirectionLength) * playerChunkSpawnDistance
+    const playerSpawnZ = initialChunkCenterZ + (spawnDirectionZ / spawnDirectionLength) * playerChunkSpawnDistance
+
+    playerBody.position.set(playerSpawnX, playerBody.position.y, playerSpawnZ)
+    playerBody.previousPosition.copy(playerBody.position)
+    playerBody.interpolatedPosition.copy(playerBody.position)
+    camera.position.set(playerSpawnX, playerBody.position.y + eyeHeight, playerSpawnZ)
+    camera.lookAt(initialChunkCenterX, playerBody.position.y + eyeHeight, initialChunkCenterZ)
+  }
+
+  for (let index = scheduledChunks.length - 1; index >= 0; index -= 1) {
+    const scheduledChunk = scheduledChunks[index]
+
+    if (scheduledChunk.startLayer !== renderedLayerIndex) {
+      continue
+    }
+
+    startChunk(scheduledChunk.x, scheduledChunk.z, scheduledChunk.parent)
+    scheduledChunks.splice(index, 1)
+  }
+
   const placedBoxes = []
   const maxAttempts = density * 25
   let placedCount = 0
 
   for (let attempt = 0; attempt < maxAttempts && placedCount < density; attempt += 1) {
-    const colorHue = random()
-    const boxX = centerX + (random() - 0.5) * 30
+    const anchor = activeChunks[Math.floor(random() * activeChunks.length)]
+    const currentChunkSpread = anchor
+      ? Math.max(0, chunkSpread - (chunkHeight - anchor.layersRemaining) * chunkSpreadDecrease)
+      : 0
+    const boxX = anchor
+      ? anchor.x + (random() + random() - 1) * currentChunkSpread
+      : centerX + (random() - 0.5) * chunkAnchorRange * 2
     const boxY = y + 0.75
-    const boxZ = centerZ + (random() - 0.5) * 30
+    const boxZ = anchor
+      ? anchor.z + (random() + random() - 1) * currentChunkSpread
+      : centerZ + (random() - 0.5) * chunkAnchorRange * 2
 
     const dx = boxX - playerBody.position.x
     const dy = boxY - playerBody.position.y
@@ -383,20 +509,32 @@ function renderLayer(y, density) {
       continue
     }
 
-    const intersectsLayerBox = placedBoxes.some((placedBox) => {
-      const xOverlap = Math.abs(boxX - placedBox.x) < layerBoxSize + layerBoxSpacing
-      const zOverlap = Math.abs(boxZ - placedBox.z) < layerBoxSize + layerBoxSpacing
-      return xOverlap && zOverlap
-    })
+    let horizontalScale = 1
+    const intersectsLayerBox = () =>
+      placedBoxes.some((placedBox) => {
+        const xOverlap =
+          Math.abs(boxX - placedBox.x) < (layerBoxSize * (horizontalScale + placedBox.horizontalScale)) / 2 + layerBoxSpacing
+        const zOverlap =
+          Math.abs(boxZ - placedBox.z) < (layerBoxSize * (horizontalScale + placedBox.horizontalScale)) / 2 + layerBoxSpacing
+        return xOverlap && zOverlap && (preventCubeIntersections || placedBox.anchor !== anchor)
+      })
 
-    if (intersectsLayerBox) {
+    while (preventCubeIntersections && intersectsLayerBox()) {
+      horizontalScale *= cubeIntersectionShrinkFactor
+
+      if (horizontalScale < minimumCubeHorizontalScale) {
+        break
+      }
+    }
+
+    if (horizontalScale < minimumCubeHorizontalScale || intersectsLayerBox()) {
       continue
     }
 
-    placedBoxes.push({ x: boxX, z: boxZ })
+    placedBoxes.push({ x: boxX, z: boxZ, anchor, horizontalScale })
     placedCount += 1
 
-    const color = new THREE.Color().setHSL(colorHue, 0.45, 0.45)
+    const color = new THREE.Color().setHSL(anchor?.hue ?? random(), 0.45, 0.45)
     const box = new THREE.Mesh(
       boxGeometry,
       new THREE.MeshStandardMaterial({
@@ -408,6 +546,7 @@ function renderLayer(y, density) {
 
     const startY = boxY + cubeDropStartOffsetY
     box.position.set(boxX, startY, boxZ)
+  box.scale.set(horizontalScale, 1, horizontalScale)
     box.castShadow = true
     box.receiveShadow = true
 
@@ -433,26 +572,41 @@ function renderLayer(y, density) {
       glowCubeTriggers.push({
         mesh: glowCube,
         activated: false,
+        section,
       })
     }
 
     scene.add(box)
+    section.meshes.push(box)
 
     const startDelay = random() * cubeDropMaxDelay
+    const body = createStaticCubeBody(boxX, boxY, boxZ, horizontalScale)
+    section.bodies.push(body)
     activeCubeDrops.push({
       mesh: box,
-      body: createStaticCubeBody(boxX, boxY, boxZ),
+      body,
+      section,
       startY,
       targetY: boxY,
       startTime: worldTimeSeconds + startDelay,
       duration: cubeDropDuration,
     })
   }
+
+  for (let index = activeChunks.length - 1; index >= 0; index -= 1) {
+    activeChunks[index].layersRemaining -= 1
+
+    if (activeChunks[index].layersRemaining === 0) {
+      activeChunks.splice(index, 1)
+    }
+  }
+
+  renderedLayerIndex += 1
 }
 
 const layerStartY = 0
 const layerStep = 1.5
-const initialLayerDensity = 20 + Math.floor(random() * 11)
+const initialLayerDensity = 30 + Math.floor(random() * 11)
 console.log(`World seed: ${worldSeed} (density: ${initialLayerDensity})`)
 const layersPerBatch = Math.ceil(20 / layerStep)
 const topSurfaceOffset = 1.5
@@ -461,19 +615,48 @@ let nextLayerY = layerStartY
 let topRenderedLayerY = Number.NEGATIVE_INFINITY
 let nextBatchDensity = initialLayerDensity
 
+const removeRenderedSection = (section) => {
+  for (let index = activeCubeDrops.length - 1; index >= 0; index -= 1) {
+    if (activeCubeDrops[index].section === section) {
+      activeCubeDrops.splice(index, 1)
+    }
+  }
+
+  for (let index = glowCubeTriggers.length - 1; index >= 0; index -= 1) {
+    if (glowCubeTriggers[index].section === section) {
+      glowCubeTriggers[index].mesh.removeFromParent()
+      glowCubeTriggers.splice(index, 1)
+    }
+  }
+
+  for (const mesh of section.meshes) {
+    mesh.removeFromParent()
+  }
+
+  for (const body of section.bodies) {
+    world.removeBody(body)
+  }
+}
+
 const isPlayerAtTopLayerElevation = () => {
-  const topSurfaceY = topRenderedLayerY + topSurfaceOffset
+  const topSurfaceY = topRenderedLayerY + topSurfaceOffset - layerStep * 0
   const playerFeetY = playerBody.position.y - playerHalfExtents.y
   return playerFeetY >= topSurfaceY - topLayerTriggerTolerance
 }
 
 const renderNextLayerBatch = () => {
   const batchDensity = Math.max(0, nextBatchDensity)
+  const section = { meshes: [], bodies: [] }
+  renderedSections.push(section)
 
   for (let i = 0; i < layersPerBatch; i += 1) {
-    renderLayer(nextLayerY, batchDensity)
+    renderLayer(nextLayerY, batchDensity, section)
     topRenderedLayerY = nextLayerY
     nextLayerY += layerStep
+  }
+
+  if (renderedSections.length > maxRenderedSections) {
+    removeRenderedSection(renderedSections.shift())
   }
 
   nextBatchDensity -= 5
@@ -792,8 +975,9 @@ const animate = () => {
 
   if (fpsElapsed >= 0.5) {
     const fps = Math.round(fpsFrames / fpsElapsed)
-    const horizontalVelocity = Math.hypot(playerBody.velocity.x, playerBody.velocity.z)
-    fpsDisplay.textContent = `FPS: ${fps} | HVel: ${horizontalVelocity.toFixed(2)}`
+    const playerFootElevation = playerBody.position.y - playerHalfExtents.y
+    const displayedElevation = Math.abs(playerFootElevation) < 0.005 ? 0 : playerFootElevation
+    fpsDisplay.textContent = `FPS: ${fps} | Elevation: ${displayedElevation.toFixed(2)} m`
     fpsElapsed = 0
     fpsFrames = 0
   }
