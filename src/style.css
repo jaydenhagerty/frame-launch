@@ -1,0 +1,117 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  background: #0f1a22;
+}
+
+#app {
+  position: relative;
+}
+
+canvas {
+  display: block;
+}
+
+.overlay-menu {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
+button {
+  pointer-events: auto;
+  margin: 0 auto;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 999px;
+  padding: 12px 20px;
+  background: rgba(16, 30, 41, 0.85);
+  color: #f3f9ff;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+}
+
+.menu-hint {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 14px;
+}
+
+#pause-title {
+  margin: 0;
+  color: #f3f9ff;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+
+.hidden {
+  display: none;
+}
+
+#fps {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(16, 30, 41, 0.85);
+  color: #f3f9ff;
+  font-size: 13px;
+  line-height: 1;
+  letter-spacing: 0.2px;
+  pointer-events: none;
+  user-select: none;
+}
+
+#progress-hud {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  width: 170px;
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+  pointer-events: none;
+  user-select: none;
+  z-index: 20;
+}
+
+#progress-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  overflow: hidden;
+}
+
+#progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #ffe26c, #ffbf00);
+}
+
+#progress-label {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1;
+  color: #fff3c1;
+  letter-spacing: 0.2px;
+  display: none;
+}
